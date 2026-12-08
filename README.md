@@ -48,7 +48,7 @@ A repository's own `release.yml` runs on a version tag. It first runs the reposi
 | File | Purpose |
 |---|---|
 | [`site.json`](site.json) | The single source of the site address (`site_url`). Builds and checks read it; changing it is the only edit a domain switch needs. |
-| [`registry.json`](registry.json) | Every repository in the project, with its layer, licence, claim prefix and dependencies. The hub site and the claims checks read it. |
+| [`registry.json`](registry.json) | Every repository in the project, with its layer, licence, claim prefix and dependencies, and for a published library its package names on crates.io, PyPI and npm (`packages`, with the keys `crates`, `pypi` and `npm`), from which the hub shows the install lines; `dev_packages` lists the keys whose package is installed as a development dependency, such as a test runner. The hub site and the claims checks read it. |
 | [`scripts/switch-domain.py`](scripts/switch-domain.py) | Rewrites old site links across all local repos when the site moves to a custom domain |
 
 ## Licence
