@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+name: publish-crate
+description: >-
+  Publish the crate in a directory to crates.io, unless that version is already there. It uses
+  the API token it is given; without one it asks crates.io for a short-lived token through
+  trusted publishing, for which the job needs `id-token: write`. The crate is uploaded without
+  being built again: build the packaged crate in an earlier job (package-build.yml does).
+
+inputs:
+  path:
+    description: Directory of the crate (contains Cargo.toml).
+    default: "."
+  token:
+    description: >-
+      A crates.io API token. crates.io needs one for a crate's first release; leave it empty
+      once trusted publishing is set up for the crate.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Is this version on crates.io already?
+      id: crate
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: |
+        read -r name version < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0] | "\(.name) \(.version)"') || true
+        [ -n "$name" ] && [ -n "$version" ] || { echo "::error::could not read the crate's name and version in $PWD"; exit 1; }
+        code=$(curl -sS -o /dev/null -w '%{http_code}' -A "release workflow of github.com/$GITHUB_REPOSITORY" "https://crates.io/api/v1/crates/$name/$version")
+        case "$code" in
+          200) echo "::warning::$name $version is on crates.io already: nothing was uploaded from this commit"; echo "publish=false" >> "$GITHUB_OUTPUT" ;;
+          404) echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::crates.io answered $code when asked for $name $version"; exit 1 ;;
+        esac
+    - name: A short-lived token from crates.io (trusted publishing)
+      id: auth
+      if: steps.crate.outputs.publish == 'true' && inputs.token == ''
+      uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+    # --no-verify: nothing is compiled in the job that holds the token. The packaged crate was
+    # built from this commit by the job that ran before.
+    - name: cargo publish
+      if: steps.crate.outputs.publish == 'true'
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ inputs.token || steps.auth.outputs.token }}
+      run: cargo publish --no-verify

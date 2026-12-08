@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build what a release publishes and check it before anything is uploaded:
+# - the crate is packaged as `cargo publish` packages it, and the packaged copy is built;
+# - each wheel and the source package are installed alone in a new environment, and the Python
+#   tests run against the installed package (one wheel also on the oldest Python the package
+#   supports, with the oldest release line of each dependency it declares);
+# - the npm package is installed alone and loaded with import, with require (unless it is an ES
+#   module only) and through its browser build.
+# The contents of every file are checked too (licence files, metadata, tags, entry points). ci
+# calls this on every push with one wheel (Linux x86-64); a release calls it with `full: true`,
+# which adds the wheels for Linux arm64, macOS (Intel and Apple silicon) and Windows x86-64 and
+# asks the registries whether each package name is free or already this repository's. It
+# leaves the artifacts `crate`, `python-dist-*` and `npm-package`; a release uploads the Python
+# files and the npm package from them, and publishes the crate from the same commit.
+# The actions that build a published file are pinned to commits, and maturin to a version.
+name: package-build
+
+on:
+  workflow_call:
+    inputs:
+      crate:
+        description: Directory of the crate that goes to crates.io.
+        type: string
+        default: "."
+      python:
+        description: Directory of the Python package (contains pyproject.toml; maturin or any other build backend).
+        type: string
+        default: bindings/python
+      npm:
+        description: Directory of the npm package (contains package.json; WebAssembly bindings when it also has a Cargo.toml).
+        type: string
+        default: bindings/wasm
+      full:
+        description: Build all five wheels, as a release needs; otherwise the Linux x86-64 wheel only.
+        type: boolean
+        default: false
+      ek-spec:
+        description: pip requirement for evidence-kernel, which the Python tests use ("" inside evidence-kernel itself).
+        type: string
+        default: "evidence-kernel @ git+https://github.com/chethandvg/evidence-kernel@v0.1.0"
+      python-version:
+        type: string
+        default: "3.13"
+      python-floor:
+        description: The oldest Python the package supports (its requires-python); one wheel is tested on it.
+        type: string
+        default: "3.10"
+      maturin-version:
+        description: The maturin release that builds the wheels and the source package.
+        type: string
+        default: v1.16.0
+      node-version:
+        type: string
+        default: "24"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: versions
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.plan.outputs.python }}
+      wasm: ${{ steps.plan.outputs.wasm }}
+      wheels: ${{ steps.plan.outputs.wheels }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Every version field agrees, and every package folder has the licence files
+        uses: chethandvg/.github/actions/package-check@v1
+        with:
+          python-version: ${{ inputs.python-version }}
+          args: versions --crate "${{ inputs.crate }}" --python "${{ inputs.python }}" --npm "${{ inputs.npm }}" --tag "${{ github.ref_type == 'tag' && github.ref_name || '' }}"
+      - name: Each package name is free on its registry, or already this repository's
+        if: inputs.full
+        uses: chethandvg/.github/actions/package-check@v1
+        with:
+          python-version: ${{ inputs.python-version }}
+          args: names --crate "${{ inputs.crate }}" --python "${{ inputs.python }}" --npm "${{ inputs.npm }}"
+      - name: What to build
+        id: plan
+        uses: chethandvg/.github/actions/package-check@v1
+        with:
+          python-version: ${{ inputs.python-version }}
+          args: plan --python "${{ inputs.python }}" --npm "${{ inputs.npm }}" ${{ inputs.full && '--full' || '' }}
+
+  crate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-15
+        with:
+          toolchain: stable
+      - name: Package the crate as cargo publish does, and build the packaged copy
+        working-directory: ${{ inputs.crate }}
+        run: cargo package
+      - name: Check the packaged crate
+        uses: chethandvg/.github/actions/package-check@v1
+        with:
+          python-version: ${{ inputs.python-version }}
+          args: crate "${{ inputs.crate }}/target/package/*.crate"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: crate
+          path: ${{ inputs.crate }}/target/package/*.crate
+          if-no-files-found: error
+
+  wheel:
+    name: wheel (${{ matrix.name }})
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.wheels) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Build the wheel (maturin)
+        if: needs.plan.outputs.python == 'maturin'
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ inputs.maturin-version }}
+          working-directory: ${{ inputs.python }}
+          target: ${{ matrix.target }}
+          manylinux: auto
+          args: --release --out dist
+      - name: Build the wheel
+        if: needs.plan.outputs.python != 'maturin'
+        working-directory: ${{ inputs.python }}
+        run: |
+          python -m pip install --quiet build
+          python -m build --wheel
+      - name: Check the wheel, install it alone and run the tests against it
+        uses: chethandvg/.github/actions/package-check@v1
+        with:
+          python-version: ${{ inputs.python-version }}
+          args: wheel "${{ inputs.python }}/dist/*.whl" --source "${{ inputs.python }}" --install --tests "${{ inputs.python }}/tests" --require pytest --require "${{ inputs.ek-spec }}"
+      - name: The oldest Python the package supports
+        if: matrix.floor
+        id: floor
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-floor }}
+          update-environment: false
+      - name: The same wheel on that Python, with the oldest release line of each dependency it declares
+        if: matrix.floor
+        uses: chethandvg/.github/actions/package-check@v1
+        with:
+          python-version: ${{ inputs.python-version }}
+          args: wheel "${{ inputs.python }}/dist/*.whl" --install --python "${{ steps.floor.outputs.python-path }}" --python-version "${{ inputs.python-floor }}" --lowest --tests "${{ inputs.python }}/tests" --require pytest --require "${{ inputs.ek-spec }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-dist-${{ matrix.name }}
+          path: ${{ inputs.python }}/dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: source package
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Build the source package (maturin)
+        if: needs.plan.outputs.python == 'maturin'
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ inputs.maturin-version }}
+          working-directory: ${{ inputs.python }}
+          command: sdist
+          args: --out dist
+      - name: Build the source package
+        if: needs.plan.outputs.python != 'maturin'
+        working-directory: ${{ inputs.python }}
+        run: |
+          python -m pip install --quiet build
+          python -m build --sdist
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, 2026-11-15
+        if: needs.plan.outputs.python == 'maturin'
+        with:
+          toolchain: stable
+      - name: Check the source package, build and install it alone and run the tests against it
+        uses: chethandvg/.github/actions/package-check@v1
+        with:
+          python-version: ${{ inputs.python-version }}
+          args: sdist "${{ inputs.python }}/dist/*.tar.gz" --source "${{ inputs.python }}" --install --tests "${{ inputs.python }}/tests" --require pytest --require "${{ inputs.ek-spec }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-dist-source
+          path: ${{ inputs.python }}/dist/*.tar.gz
+          if-no-files-found: error
+
+  npm:
+    name: npm package
+    needs: plan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.npm }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust with the wasm32 target, and the pinned wasm-bindgen
+        if: needs.plan.outputs.wasm == 'true'
+        uses: chethandvg/.github/actions/wasm-toolchain@v1
+        with:
+          path: ${{ inputs.npm }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - run: npm install --no-audit --no-fund
+      - run: npm run build --if-present
+      - run: npm pack
+      - name: Check the package, install it alone and load it
+        uses: chethandvg/.github/actions/package-check@v1
+        with:
+          python-version: ${{ inputs.python-version }}
+          args: npm "${{ inputs.npm }}/*.tgz" --source "${{ inputs.npm }}" --install
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: ${{ inputs.npm }}/*.tgz
+          if-no-files-found: error

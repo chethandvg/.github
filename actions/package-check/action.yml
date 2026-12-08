@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+name: package-check
+description: >-
+  Check what a release publishes (a crate, a wheel, a Python source package or an npm package),
+  and optionally install it alone and test it. Runs package_check.py with the given arguments.
+
+inputs:
+  args:
+    description: Arguments for package_check.py, as on a command line (see the top of that file).
+    required: true
+  python-version:
+    description: Python that runs the check and, with --install, the tests.
+    default: "3.13"
+
+outputs:
+  python:
+    description: "From `plan`: maturin or pure."
+    value: ${{ steps.check.outputs.python }}
+  wasm:
+    description: "From `plan`: true when the npm package is built from WebAssembly bindings."
+    value: ${{ steps.check.outputs.wasm }}
+  wheels:
+    description: "From `plan`: the wheels to build, as a JSON list for a job matrix."
+    value: ${{ steps.check.outputs.wheels }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+    - id: check
+      shell: bash
+      env:
+        PACKAGE_CHECK_ARGS: ${{ inputs.args }}
+      run: python "$GITHUB_ACTION_PATH/package_check.py" @env

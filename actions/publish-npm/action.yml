@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+name: publish-npm
+description: >-
+  Publish a built npm package (.tgz) to npm with a provenance statement, unless that version is
+  already there. npm first tries trusted publishing; where no trusted publisher is set for the
+  package it uses the access token it is given. Either way the job needs `id-token: write`.
+
+inputs:
+  dir:
+    description: Directory that holds the one .tgz file to publish.
+    default: "."
+  token:
+    description: >-
+      An npm access token that may publish. npm needs one for a package's first release; leave
+      it empty once a trusted publisher is set for the package and has published once.
+    default: ""
+  node-version:
+    default: "24"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node-version }}
+        registry-url: https://registry.npmjs.org
+    - name: npm publish
+      shell: bash
+      working-directory: ${{ inputs.dir }}
+      env:
+        NPM_TOKEN: ${{ inputs.token }}
+      run: |
+        shopt -s nullglob
+        files=(*.tgz)
+        [ ${#files[@]} -eq 1 ] || { echo "::error::expected one .tgz file here, found ${#files[@]}"; exit 1; }
+        read -r name version < <(tar -xzOf "${files[0]}" package/package.json | jq -r '"\(.name) \(.version)"') || true
+        [ -n "$name" ] && [ -n "$version" ] || { echo "::error::could not read the name and version in ${files[0]}"; exit 1; }
+        code=$(curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name/\//%2F}/$version")
+        case "$code" in
+          200) echo "::warning::$name $version is on npm already: nothing was uploaded from this commit"; exit 0 ;;
+          404) ;;
+          *) echo "::error::npm answered $code when asked for $name $version"; exit 1 ;;
+        esac
+        # npm tries trusted publishing first and falls back to this token when there is one.
+        if [ -n "$NPM_TOKEN" ]; then export NODE_AUTH_TOKEN="$NPM_TOKEN"; fi
+        npm publish "${files[0]}" --access public --provenance

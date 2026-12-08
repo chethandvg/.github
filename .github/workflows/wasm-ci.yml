@@ -25,21 +25,13 @@ jobs:
         working-directory: ${{ inputs.path }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust with the wasm32 target, and the pinned wasm-bindgen
+        uses: chethandvg/.github/actions/wasm-toolchain@v1
         with:
-          targets: wasm32-unknown-unknown
+          path: ${{ inputs.path }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ inputs.path }}
-      - name: Read the pinned wasm-bindgen version
-        id: wb
-        run: |
-          version=$(sed -n 's/^wasm-bindgen = "=\([0-9.]*\)".*/\1/p' Cargo.toml)
-          test -n "$version" || { echo "::error::Pin wasm-bindgen exactly (wasm-bindgen = \"=x.y.z\") in $PWD/Cargo.toml"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen-cli@${{ steps.wb.outputs.version }}
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
