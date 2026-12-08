@@ -17,13 +17,16 @@
 that every version field of the repository agrees (and equals the tag), that the version
 numbers the READMEs show are that version, and that each package folder holds the repository's
 LICENSE and NOTICE. `names` asks the three registries whether each package name is free or
-already belongs to this repository. The other commands open one built file and check what it
+already belongs to this repository, and whether a spelling that the registry treats as the
+same name is taken (PyPI and npm ignore `-`, `_` and `.`; PyPI also folds l, i, 1 and o, 0,
+which cannot be asked for, so registering the pending publisher is the last word on a PyPI
+name). The other commands open one built file and check what it
 holds; `--source` names the folder it was built from, whose LICENSE-<id>.txt files must be in
 it too. With `--install` they also install the file alone in a new environment. For a wheel or
 a source package the tests in `--tests` then run against it; `--python` names the interpreter
-of that environment, `--python-version` says which version it must be, and `--lowest` pins
-each dependency to the oldest release line the package allows. An npm package is loaded the
-ways its users will load it.
+of that environment, `--python-version` says which version it must be (the oldest one the
+package's Requires-Python allows), and `--lowest` pins each dependency to the oldest release
+line the package allows. An npm package is loaded the ways its users will load it.
 
 FILE may be a glob that matches exactly one file. `package_check.py @env` reads its arguments
 from PACKAGE_CHECK_ARGS, split as a shell would. Every problem is printed on its own line and
@@ -135,10 +138,11 @@ def shown_versions(root: Path, folders: set[Path], names: set[str]) -> dict[str,
 def versions(a: argparse.Namespace) -> None:
     root, crate, python, npm = Path("."), Path(a.crate), Path(a.python), Path(a.npm)
     manifest = read_toml(crate / "Cargo.toml")["package"]
+    package = json.loads((npm / "package.json").read_text("utf-8"))
     found = {
         (crate / "Cargo.toml").as_posix(): manifest["version"],
         (python / "pyproject.toml").as_posix(): read_toml(python / "pyproject.toml")["project"]["version"],
-        (npm / "package.json").as_posix(): json.loads((npm / "package.json").read_text("utf-8"))["version"],
+        (npm / "package.json").as_posix(): package["version"],
     }
     for path in (python / "Cargo.toml", npm / "Cargo.toml"):
         if path.is_file():
@@ -167,10 +171,15 @@ def versions(a: argparse.Namespace) -> None:
 
     # Every published package carries the licence texts; a copy must be the original, byte for byte.
     # A package with content under a second licence holds LICENSE-<id>.txt, a copy of LICENSES/<id>.txt
-    # (a flat name, which maturin and npm take up as a licence file without being told).
-    for folder in {crate, python, npm} - {root}:
+    # (a flat name, which maturin and npm take up as a licence file without being told). What one
+    # package folder holds, or package.json lists, every package folder must hold: a copy that
+    # was deleted from one of them is then missed.
+    folders = {crate, python, npm} - {root}
+    second = {n for folder in folders for n in second_licences(str(folder))}
+    second |= {n for n in package.get("files", []) if re.fullmatch(r"LICENSE-.+\.txt", n)}
+    for folder in folders:
         copies = {folder / name: root / name for name in LICENCE_FILES}
-        copies |= {folder / n: root / "LICENSES" / n.removeprefix("LICENSE-") for n in second_licences(str(folder))}
+        copies |= {folder / n: root / "LICENSES" / n.removeprefix("LICENSE-") for n in sorted(second)}
         for copy, original in copies.items():
             if not copy.is_file():
                 problems.append(f"{copy.as_posix()} is missing: every published package carries {copy.name}")
@@ -199,25 +208,32 @@ def names(a: argparse.Namespace) -> None:
     def same(url: object) -> bool:
         return isinstance(url, str) and url.lower().removeprefix("git+").removesuffix(".git").rstrip("/") == ours
 
-    def report(registry: str, name: str, found: dict | None, urls: list) -> None:
+    def report(registry: str, wanted: str, name: str, found: dict | None, urls: list) -> None:
         state = "free" if found is None else "ours" if any(same(u) for u in urls) else "TAKEN"
         print(f"{registry} {name}: {state}")
         if state == "TAKEN":
-            problems.append(f"{registry}: the name {name} belongs to another project ({urls})")
+            similar = "" if name == wanted else f", and {registry} takes {wanted} for the same name"
+            problems.append(f"{registry}: the name {name} belongs to another project ({urls}){similar}")
 
     found = fetch(f"https://crates.io/api/v1/crates/{manifest['name']}")
-    report("crates.io", manifest["name"], found, [found["crate"].get("repository")] if found else [])
+    report("crates.io", manifest["name"], manifest["name"], found, [found["crate"].get("repository")] if found else [])
 
+    # PyPI answers for every `-`, `_`, `.` spelling of a name at once, but it also refuses a new
+    # name that equals an existing one without them. npm refuses a new unscoped name that differs
+    # from an existing one only in its punctuation.
     project = read_toml(python / "pyproject.toml")["project"]["name"]
-    found = fetch(f"https://pypi.org/pypi/{project}/json")
-    report("PyPI", project, found, list((found["info"].get("project_urls") or {}).values()) if found else [])
+    for spelling in dict.fromkeys([project, re.sub(r"[-_.]", "", project)]):
+        found = fetch(f"https://pypi.org/pypi/{spelling}/json")
+        urls = list((found["info"].get("project_urls") or {}).values()) if found else []
+        report("PyPI", project, spelling, found, urls)
+        if found:
+            break  # the project exists: as ours it needs no new name, as another's it is refused
 
     package = json.loads((npm / "package.json").read_text("utf-8"))["name"]
-    # npm also refuses a new unscoped name that differs from an existing one only in its punctuation.
     spellings = [package] if package.startswith("@") else [package, *(package.replace("-", s) for s in ("_", ".", ""))]
     for spelling in dict.fromkeys(spellings):
         found = fetch(f"https://registry.npmjs.org/{spelling.replace('/', '%2F')}")
-        report("npm", spelling, found, [(found.get("repository") or {}).get("url")] if found else [])
+        report("npm", package, spelling, found, [(found.get("repository") or {}).get("url")] if found else [])
 
 
 def crate(a: argparse.Namespace) -> None:
@@ -250,10 +266,13 @@ def python_metadata(text: str, where: str) -> None:
 
 def lowest_pins(metadata: str) -> list[str]:
     """`name==X.*` for every plain `name>=X` the package requires: the oldest release line it allows.
-    A requirement with an upper bound, a marker or an extra is left as the package states it."""
+    Any other requirement (an upper bound, a marker, an extra) is left as the package states it, and named."""
     pins = []
-    for name, floor in re.findall(r"^Requires-Dist: ([A-Za-z0-9_.-]+)\s*>=\s*([0-9.]+)\s*$", metadata, re.M):
-        pins.append(f"{name}=={floor if floor.count('.') else floor + '.0'}.*")
+    for requirement in re.findall(r"^Requires-Dist: (.+?)\s*$", metadata, re.M):
+        if m := re.fullmatch(r"([A-Za-z0-9_.-]+)\s*>=\s*([0-9.]+)", requirement):
+            pins.append(f"{m[1]}=={m[2] if m[2].count('.') else m[2] + '.0'}.*")
+        else:
+            print(f"not pinned to its oldest release line: {requirement}")
     return pins
 
 
@@ -271,6 +290,11 @@ def install_python(file: Path, metadata: str, a: argparse.Namespace) -> None:
         print(f"Python {version}", flush=True)
         if a.python_version and not version.startswith(a.python_version + "."):
             problems.append(f"{file.name}: the test ran on Python {version}, not on {a.python_version}")
+            return
+        oldest = re.search(r"^Requires-Python:.*?>=\s*(\d+\.\d+)", metadata, re.M)
+        if a.python_version and (not oldest or oldest[1] != a.python_version):
+            stated = oldest[1] if oldest else "no lower bound"
+            problems.append(f"{file.name}: tested on Python {a.python_version}, but Requires-Python starts at {stated}")
             return
         if not run([str(python), "-m", "pip", "install", "--quiet", *requires, str(file.resolve())]):
             return

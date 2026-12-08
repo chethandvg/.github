@@ -12,7 +12,9 @@
 # asks the registries whether each package name is free or already this repository's. It
 # leaves the artifacts `crate`, `python-dist-*` and `npm-package`; a release uploads the Python
 # files and the npm package from them, and publishes the crate from the same commit.
-# The actions that build a published file are pinned to commits, and maturin to a version.
+# The actions of other authors (maturin-action, rust-toolchain, install-action) are pinned to
+# commits and maturin to a version; GitHub's own actions follow their major version, and Node
+# and Python the versions given below.
 name: package-build
 
 on:
@@ -31,7 +33,7 @@ on:
         type: string
         default: bindings/wasm
       full:
-        description: Build all five wheels, as a release needs; otherwise the Linux x86-64 wheel only.
+        description: As a release needs it. Build the wheel for every platform (five for a compiled package; a pure Python package has one either way) and ask the registries about the package names. Otherwise the Linux x86-64 wheel only.
         type: boolean
         default: false
       ek-spec:
@@ -42,7 +44,7 @@ on:
         type: string
         default: "3.13"
       python-floor:
-        description: The oldest Python the package supports (its requires-python); one wheel is tested on it.
+        description: The oldest Python the package supports; one wheel is tested on it, and the check fails when the package's requires-python starts elsewhere.
         type: string
         default: "3.10"
       maturin-version:
