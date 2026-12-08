@@ -5,7 +5,7 @@
     package_check.py plan     [--python DIR] [--npm DIR] [--full]
     package_check.py versions [--crate DIR] [--python DIR] [--npm DIR] [--tag vX.Y.Z]
     package_check.py names    [--crate DIR] [--python DIR] [--npm DIR]
-    package_check.py crate FILE.crate
+    package_check.py crate FILE.crate  [--source DIR]
     package_check.py sdist FILE.tar.gz [--source DIR] [--install ...]
     package_check.py wheel FILE.whl    [--source DIR] [--install ...]
     package_check.py npm   FILE.tgz    [--source DIR] [--install]
@@ -20,13 +20,14 @@ LICENSE and NOTICE. `names` asks the three registries whether each package name 
 already belongs to this repository, and whether a spelling that the registry treats as the
 same name is taken (PyPI and npm ignore `-`, `_` and `.`; PyPI also folds l, i, 1 and o, 0,
 which cannot be asked for, so registering the pending publisher is the last word on a PyPI
-name). The other commands open one built file and check what it
-holds; `--source` names the folder it was built from, whose LICENSE-<id>.txt files must be in
-it too. With `--install` they also install the file alone in a new environment. For a wheel or
-a source package the tests in `--tests` then run against it; `--python` names the interpreter
-of that environment, `--python-version` says which version it must be (the oldest one the
-package's Requires-Python allows), and `--lowest` pins each dependency to the oldest release
-line the package allows. An npm package is loaded the ways its users will load it.
+name). The other commands open one built file and check what it holds; `--source` names the
+folder it was built from, whose LICENSE-<id>.txt files must be in it too (for a crate, the
+texts in the folder's LICENSES/). With `--install` they also install the file alone in a new
+environment. For a wheel or a source package the tests in `--tests` then run against it;
+`--python` names the interpreter of that environment, `--python-version` says which version it
+must be (the oldest one the package's Requires-Python allows), and `--lowest` pins each
+dependency to the oldest release line the package allows. An npm package is loaded the ways
+its users will load it.
 
 FILE may be a glob that matches exactly one file. `package_check.py @env` reads its arguments
 from PACKAGE_CHECK_ARGS, split as a shell would. Every problem is printed on its own line and
@@ -171,12 +172,15 @@ def versions(a: argparse.Namespace) -> None:
 
     # Every published package carries the licence texts; a copy must be the original, byte for byte.
     # A package with content under a second licence holds LICENSE-<id>.txt, a copy of LICENSES/<id>.txt
-    # (a flat name, which maturin and npm take up as a licence file without being told). What one
-    # package folder holds, or package.json lists, every package folder must hold: a copy that
-    # was deleted from one of them is then missed.
+    # (a flat name: maturin takes it up as a licence file without being told, npm needs it in
+    # "files"). What one package folder holds, package.json lists or a package's README names,
+    # every package folder must hold: a copy deleted from one of them is then reported.
     folders = {crate, python, npm} - {root}
     second = {n for folder in folders for n in second_licences(str(folder))}
     second |= {n for n in package.get("files", []) if re.fullmatch(r"LICENSE-.+\.txt", n)}
+    for readme in (folder / "README.md" for folder in folders):
+        if readme.is_file():
+            second |= set(re.findall(r"LICENSE-[A-Za-z0-9.-]+\.txt", readme.read_text(encoding="utf-8")))
     for folder in folders:
         copies = {folder / name: root / name for name in LICENCE_FILES}
         copies |= {folder / n: root / "LICENSES" / n.removeprefix("LICENSE-") for n in sorted(second)}
@@ -243,7 +247,9 @@ def crate(a: argparse.Namespace) -> None:
         top = next(iter(names)).split("/")[0]
         manifest = tomllib.loads(t.extractfile(f"{top}/Cargo.toml").read().decode("utf-8"))
     print(f"{file.name}: {len(names)} files, {file.stat().st_size} bytes")
-    need(names, [f"{top}/{n}" for n in ("README.md", "src/lib.rs", *LICENCE_FILES)], file.name)
+    # The texts of further licences (LICENSES/ of the crate's folder) belong in the crate too.
+    further = sorted(f"LICENSES/{p.name}" for p in Path(a.source, "LICENSES").glob("*.txt")) if a.source else []
+    need(names, [f"{top}/{n}" for n in ("README.md", "src/lib.rs", *LICENCE_FILES, *further)], file.name)
     package = manifest["package"]
     if f"{package['name']}-{package['version']}" != top:
         problems.append(f"{file.name}: the manifest names {package['name']} {package['version']}")
