@@ -50,7 +50,7 @@ jobs:
           pip install --quiet . pip-licenses
           pip-licenses --from=mixed --partial-match \
             --ignore-packages pip pip-licenses prettytable wcwidth tomli "$(python -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["name"])')" \
-            --allow-only "MIT;BSD;Apache;ISC;Python Software Foundation;PSF;Mozilla Public License 2.0;Unlicense"
+            --allow-only "MIT;BSD;Apache;ISC;Python Software Foundation;PSF;Mozilla Public License 2.0;Unlicense;PolyForm-Noncommercial-1.0.0"
 
       - uses: actions/setup-node@v7
         if: hashFiles('package-lock.json') != ''
@@ -61,3 +61,6 @@ jobs:
         run: |
           npm ci --no-audit --no-fund --ignore-scripts
           npx --yes license-checker-rseidelsohn --production --summary || true
+      - name: npm - say where nothing was looked at
+        if: hashFiles('package.json') != '' && hashFiles('package-lock.json') == ''
+        run: echo "::warning file=package.json::there is no package-lock.json, so no npm licence was looked at"
