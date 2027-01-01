@@ -67,7 +67,8 @@ WHEELS = [
 PURE_WHEEL = [{"name": "any", "os": "ubuntu-latest", "target": "", "floor": True}]
 # The READMEs promise Linux wheels for glibc 2.17 or later: a Linux wheel must carry this tag.
 GLIBC_TAGS = ("manylinux_2_17_", "manylinux2014_")
-# What has no place in a published npm package.
+# What has no place in a published npm package. `src/` has one when the package's own exports lead into it: a
+# package without a build step is its source.
 NPM_STRAYS = re.compile(
     r"(^|/)(src|tests?|target|node_modules|\.github|\.git)/|\.(rs|py)$|(^|/)Cargo\.(toml|lock)$|(^|/)\.env|\.tgz$"
 )
@@ -387,7 +388,8 @@ def npm(a: argparse.Namespace) -> None:
         problems.append(f"{file.name}: package.json has neither exports nor main")
     need(names, sorted(f"package/{t.removeprefix('./')}" for t in targets if "*" not in t), file.name)
     need(names, [f"package/{n}" for n in ("README.md", *LICENCE_FILES, *second_licences(a.source))], file.name)
-    strays = [n for n in sorted(names) if NPM_STRAYS.search(n)]
+    source = any(t.removeprefix("./").startswith("src/") for t in targets)
+    strays = [n for n in sorted(names) if NPM_STRAYS.search(n.removeprefix("package/src/") if source else n)]
     problems.extend(f"{file.name}: {n} has no place in a published package" for n in strays)
     # The browser build is an ES module in a package that is not one: its folder has to say so,
     # or TypeScript and older Node versions read its files as CommonJS.
